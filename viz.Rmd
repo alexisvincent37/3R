@@ -1,0 +1,820 @@
+---
+title: "Vizstats3R"
+output: html_document
+date: "2026-03-13"
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE)
+```
+
+
+```{r}
+library(FactoMineR)
+library(factoextra)
+library(dplyr)
+library(skimr)
+library(kableExtra)
+library(corrplot)
+library(stargazer)
+library(MASS)
+library(pscl)
+library(tidyr)
+library(tidymodels)
+library(doParallel)
+library(xgboost)
+```
+
+# Importation données
+
+
+```{r}
+data_freq <- read.csv("data/freMTPL2freq.csv")
+data_sev <- read.csv("data/freMTPL2sev.csv")
+```
+
+#Cleaning
+
+```{r}
+data <- data_freq |> left_join(data_sev, by = "IDpol")
+
+data <- data |> mutate(ClaimAmount = coalesce(ClaimAmount, 0))
+
+
+
+
+```
+
+```{r}
+data <- data |>
+  mutate(ClaimAmount = if_else(is.na(ClaimAmount), 0, ClaimAmount))
+data <- data |> mutate(
+  across(c(VehBrand,VehGas,Area,Region), as.factor)
+)
+```
+
+```{r}
+#Rennomer Area A en zone très urbaine et F très rural
+data <- data |> 
+  mutate(Area = case_when(
+    Area == "A" ~ "F", 
+    Area == "B" ~ "E", 
+    Area == "C" ~ "D", 
+    Area == "D" ~ "C", 
+    Area == "E" ~ "B", 
+    Area == "F" ~ "A", 
+    TRUE ~ Area  
+  ))
+```
+
+```{r}
+data <- data |>
+  mutate(
+    Area = case_when(
+      Area %in% c("A", "B", "C") ~ "urbain",
+      Area %in% c("D", "E", "F") ~ "rural",
+      TRUE ~ Area
+    )
+  )
+
+```
+
+```{r}
+data <- data |>
+  dplyr::rename(
+    Montant_Sinistre  = ClaimAmount,
+    Nb_Sinistres      = ClaimNb,
+    Durée_Couverture  = Exposure,
+    Puissance_Veh     = VehPower,
+    Age_Veh           = VehAge,
+    Age_Conducteur    = DrivAge,
+    Bonus_Malus       = BonusMalus,
+    Marque_Veh        = VehBrand,
+    Carburant         = VehGas,
+    Zone              = Area,
+    Densité_Pop       = Density,     
+    Région            = Region      
+  )
+data <- data |> 
+  mutate(Zone = factor(Zone),
+         Densité_Pop = Densité_Pop/ 10000)
+
+
+```
+
+```{r}
+data$Carburant <- data$Carburant |> 
+  forcats::fct_recode(
+    "Essence" = "Regular"
+  )
+```
+
+# Stats desc
+
+```{r}
+
+
+stats_numeric <- data %>%
+  skim() %>%
+  yank("numeric") %>%
+  dplyr::select(skim_variable, mean, sd, p0, p50, p100, hist) %>%
+  rename(Variable = skim_variable, Moy = mean, SD = sd, Min = p0, Med = p50, Max = p100, Dist = hist)
+
+stats_numeric %>%
+  kbl(caption = "EDA : Variables Numériques", align = "c") %>%
+  kable_styling(bootstrap_options = c("striped", "hover", "condensed"), full_width = F) %>%
+  column_spec(1, bold = T, border_right = T) %>%
+  column_spec(7, color = "#d35400")
+
+stats_char <- data %>%
+  skim() %>%
+  yank("factor") %>%
+  dplyr::select(skim_variable, n_unique, n_missing) %>%
+  rename(Variable = skim_variable, Unique = n_unique, NA_count = n_missing)
+
+stats_char %>%
+  kbl(caption = "EDA : Variables Catégorielles", align = "c") %>%
+  kable_styling(bootstrap_options = c("striped", "hover", "condensed"), full_width = F) %>%
+  column_spec(1, bold = T, border_right = T)
+```
+
+```{r}
+
+
+corrr <- cor(data |> dplyr::select(where(is.numeric)))
+
+
+
+corrplot(corrr, method = "color", type = "upper", tl.col = "black", tl.srt = 45, addCoef.col = "black", number.cex = 0.7)
+
+```
+
+
+
+
+
+
+# Nombre moyen de sinistre
+
+
+
+```{r}
+data_freq <- data_freq |>
+  mutate(ClaimNb = if_else(is.na(ClaimNb), 0, ClaimNb))
+data_freq <- data_freq |> mutate(
+  across(c(VehBrand,VehGas,Area,Region), as.factor)
+)
+```
+
+```{r}
+#Rennomer Area A en zone très urbaine et F très rural
+data_freq <- data_freq |> 
+  mutate(Area = case_when(
+    Area == "A" ~ "F", 
+    Area == "B" ~ "E", 
+    Area == "C" ~ "D", 
+    Area == "D" ~ "C", 
+    Area == "E" ~ "B", 
+    Area == "F" ~ "A", 
+    TRUE ~ Area  
+  ))
+```
+
+```{r}
+data_freq <- data_freq |>
+  mutate(
+    Area = case_when(
+      Area %in% c("A", "B", "C") ~ "urbain",
+      Area %in% c("D", "E", "F") ~ "rural",
+      TRUE ~ Area
+    )
+  )
+
+```
+
+```{r}
+data_freq <- data_freq |>
+  dplyr::rename(
+    Nb_Sinistres      = ClaimNb,
+    Durée_Couverture  = Exposure,
+    Puissance_Veh     = VehPower,
+    Age_Veh           = VehAge,
+    Age_Conducteur    = DrivAge,
+    Bonus_Malus       = BonusMalus,
+    Marque_Veh        = VehBrand,
+    Carburant         = VehGas,
+    Zone              = Area,
+    Densité_Pop       = Density,     
+    Région            = Region      
+  )
+data_freq <- data_freq |> 
+  mutate(Zone = factor(Zone),
+         Densité_Pop = Densité_Pop/ 10000)
+
+
+```
+
+```{r}
+data_freq$Carburant <- data_freq$Carburant |> 
+  forcats::fct_recode(
+    "Essence" = "Regular"
+  )
+```
+
+## Analyse des variable en fonction du nombre de sinistre
+
+### quanti distribution
+
+```{r}
+
+seuil_nb_sinistres <- 5
+
+data_freq <- data_freq %>%
+  mutate(Nb_Sinistres = pmin(Nb_Sinistres, seuil_nb_sinistres))
+
+
+
+vars_num <- c("Durée_Couverture", "Puissance_Veh", "Age_Veh", 
+              "Age_Conducteur", "Bonus_Malus", "Densité_Pop")
+
+
+for (v in vars_num) {
+
+  stats <- boxplot.stats(data_freq[[v]])$stats
+  ylim_up <- stats[5] * 1.2
+  
+  p <- ggplot(data_freq, aes(x = factor(Nb_Sinistres), y = .data[[v]], fill = factor(Nb_Sinistres))) +
+
+    geom_boxplot(outlier.shape = NA, alpha = 0.7) + 
+
+    coord_cartesian(ylim = c(0, ylim_up)) +
+    theme_minimal() +
+    labs(
+      title = paste("Distribution de :", v),
+      subtitle = "Zoom sur la distribution principale (outliers masqués)",
+      x = "Nombre de Sinistres",
+      y = v
+    ) +
+    theme(legend.position = "none")
+  
+  print(p)
+}
+```
+
+```{r}
+data_freq <- data_freq %>%
+  mutate(
+
+    Densite_Log = log(Densité_Pop + 0.001),
+    
+    Age_Veh_Cat = cut(Age_Veh, breaks = c(-1, 2, 5, 10, Inf), 
+                      labels = c("0-2 ans", "3-5 ans", "6-10 ans", "10+ ans")),
+    
+    Age_Cond_Cat = cut(Age_Conducteur, 
+                            breaks = c(17, 25, 45, 65, Inf), 
+                            labels = c("18-25", "25-45", "45-65", "65+")
+  ))
+```
+
+
+```{r}
+
+stats_log <- boxplot.stats(data_freq$Densite_Log)$stats
+
+ylim_up_log <- stats_log[5] + 1 
+ylim_low_log <- stats_log[1] - 1
+
+# 2. Le plot fixe
+ggplot(data_freq, aes(x = factor(Nb_Sinistres), y = Densite_Log, fill = factor(Nb_Sinistres))) +
+    geom_boxplot(outlier.shape = NA, alpha = 0.7) + 
+
+    coord_cartesian(ylim = c(ylim_low_log, ylim_up_log)) +
+    theme_minimal() +
+    labs(
+      title = "Distribution de la Densité (Transformation Log)",
+      subtitle = "L'échelle est maintenant symétrique et plus lisible",
+      x = "Nombre de Sinistres",
+      y = "log(Densité_Pop + 0.001)"
+    ) +
+    theme(legend.position = "none")
+
+```
+
+
+
+### Var quali
+
+```{r}
+vars_quali <- c("Marque_Veh", "Carburant", "Zone", "Région")
+
+for (v in vars_quali) {
+  p <- ggplot(data_freq, aes(x = factor(Nb_Sinistres), fill = .data[[v]])) +
+
+    geom_bar(position = "fill") +
+    scale_y_continuous(labels = scales::percent) +
+    theme_minimal() +
+    labs(
+      title = paste("Répartition de :", v, "selon le Nb de Sinistres"),
+      x = "Nombre de Sinistres",
+      y = "Proportion (%)",
+      fill = v
+    )
+  
+  print(p)
+}
+```
+
+
+## Modèle
+
+## Comptage
+
+```{r}
+
+
+
+modele_poisson <- glm(Nb_Sinistres ~ Puissance_Veh + Age_Cond_Cat + Age_Veh_Cat + Bonus_Malus + Carburant + Zone + Densite_Log, 
+                      data = data_freq, 
+                      family = poisson(link = "log"), 
+                      offset = log(Durée_Couverture))
+
+modele_nb <- glm.nb(Nb_Sinistres ~ Puissance_Veh + Age_Cond_Cat + Age_Veh_Cat + Bonus_Malus + Carburant + Zone + Densite_Log + offset(log(Durée_Couverture)), 
+                    data = data_freq)
+
+modele_zinb <- zeroinfl(Nb_Sinistres ~ Puissance_Veh + Age_Cond_Cat + Age_Veh_Cat + Bonus_Malus + Carburant + Zone + Densite_Log + offset(log(Durée_Couverture)) | 
+                          Puissance_Veh + Age_Cond_Cat + Age_Veh_Cat + Bonus_Malus + Carburant + Zone + Densite_Log + offset(log(Durée_Couverture)), 
+                        data = data_freq, 
+                        dist = "negbin")
+
+hurdle_model <- hurdle(Nb_Sinistres ~ Puissance_Veh + Age_Cond_Cat + Age_Veh_Cat + Bonus_Malus + Carburant + Zone + Densite_Log + offset(log(Durée_Couverture)) | 
+                         Puissance_Veh + Age_Cond_Cat + Age_Veh_Cat + Bonus_Malus + Carburant + Zone + Densite_Log + offset(log(Durée_Couverture)), 
+                       data = data_freq, 
+                       dist = "negbin")
+
+
+aic_poisson <- AIC(modele_poisson)
+aic_nb      <- AIC(modele_nb)
+aic_zinb    <- AIC(modele_zinb)
+aic_hurdle  <- AIC(hurdle_model)
+
+extra_line <- c("AIC", 
+                round(aic_poisson, 1), 
+                round(aic_nb, 1), 
+                round(aic_zinb, 1), 
+                round(aic_hurdle, 1))
+
+stargazer(modele_poisson, modele_nb, modele_zinb, hurdle_model, 
+          type = "text",
+          add.lines = list(extra_line),
+          keep.stat = c("n", "ll"))
+```
+###Résultats
+
+
+```{r}
+
+res_test_xgb <- read.csv("data/test_results_xgb.csv")
+
+data_lift <- res_test_xgb %>%
+  dplyr::inner_join(data_freq, by = "IDpol") %>%
+  dplyr::mutate(
+    pred_zinb = predict(modele_zinb, newdata = ., type = "response")
+  )
+
+
+actuals <- data_lift$Nb_Sinistres_Reel
+preds <- data_lift$pred_zinb
+
+calc_gini <- function(y_true, y_pred) {
+  df_temp <- data.frame(y_true = y_true, y_pred = y_pred)
+  df_temp <- df_temp[order(-df_temp$y_pred), ]
+  n <- nrow(df_temp)
+  cum_true <- cumsum(df_temp$y_true) / sum(df_temp$y_true)
+  gini <- (sum(cum_true) / n - 0.5) / 0.5
+  return(gini)
+}
+
+mse_zinb <- mean((actuals - preds)^2)
+rmse_zinb <- sqrt(mse_zinb)
+r2_zinb <- 1 - (sum((actuals - preds)^2) / sum((actuals - mean(actuals))^2))
+gini_zinb <- calc_gini(actuals, preds)
+
+cat("--- RÉSULTATS ZINB (TEST SET) ---\n")
+cat("MSE  :", round(mse_zinb, 6), "\n")
+cat("RMSE :", round(rmse_zinb, 6), "\n")
+cat("R2   :", round(r2_zinb, 6), "\n")
+cat("GINI :", round(gini_zinb, 6), "\n")
+
+```
+
+
+
+### Courbe double lift
+
+
+```{r}
+
+
+
+
+df_plot <- data_lift %>%
+  dplyr::mutate(ratio = pred_xgboost / pred_zinb) %>%
+  dplyr::arrange(ratio) %>%
+  dplyr::mutate(bucket = ntile(ratio, 10)) %>%
+  dplyr::group_by(bucket) %>%
+  dplyr::summarise(
+    Reel = mean(Nb_Sinistres_Reel),
+    XGBoost = mean(pred_xgboost),
+    ZINB = mean(pred_zinb)
+  )
+
+ggplot(df_plot, aes(x = bucket)) +
+  geom_line(aes(y = Reel, color = "Réel (Observé)"), size = 1.2, linetype = "dashed") +
+  geom_point(aes(y = Reel, color = "Réel (Observé)"), size = 2) +
+  geom_line(aes(y = XGBoost, color = "XGBoost"), size = 1) +
+  geom_line(aes(y = ZINB, color = "ZINB (GLM)"), size = 1) +
+  scale_color_manual(values = c(
+    "Réel (Observé)" = "black", 
+    "XGBoost" = "#E67E22", 
+    "ZINB (GLM)" = "#3498DB"
+  )) +
+  scale_x_continuous(breaks = 1:10) +
+  theme_minimal() +
+  labs(
+    title = "Graphique de Double Lift",
+    subtitle = "Trié par ratio XGBoost / ZINB (Test Set)",
+    x = "Déciles du ratio (XGBoost / ZINB)",
+    y = "Fréquence moyenne",
+    color = "Modèles"
+  ) +
+  theme(legend.position = "bottom")
+```
+
+
+
+### Courbe lorenz
+
+
+```{r}
+
+df_lorenz_xgb <- data_lift %>%
+  dplyr::arrange(dplyr::desc(pred_xgboost)) %>%
+  dplyr::mutate(
+    pop = row_number() / n(),
+    claims = cumsum(Nb_Sinistres_Reel) / sum(Nb_Sinistres_Reel),
+    model = "XGBoost"
+  )
+
+df_lorenz_zinb <- data_lift %>%
+  dplyr::arrange(dplyr::desc(pred_zinb)) %>%
+  dplyr::mutate(
+    pop = row_number() / n(),
+    claims = cumsum(Nb_Sinistres_Reel) / sum(Nb_Sinistres_Reel),
+    model = "ZINB"
+  )
+
+df_lorenz <- dplyr::bind_rows(df_lorenz_xgb, df_lorenz_zinb)
+
+ggplot(df_lorenz, aes(x = pop, y = claims, color = model)) +
+  geom_line(size = 1) +
+  geom_abline(intercept = 0, slope = 1, linetype = "dashed", color = "grey50") +
+  scale_color_manual(values = c("XGBoost" = "#E67E22", "ZINB" = "#3498DB")) +
+  theme_minimal() +
+  labs(
+    title = "Courbe de Lorenz",
+    subtitle = "Comparaison de la capacité de discrimination",
+    x = "% cumulé de la population (du plus risqué au moins risqué)",
+    y = "% cumulé des sinistres réels",
+    color = "Modèle"
+  ) +
+  theme(legend.position = "bottom")
+
+```
+
+
+
+### Courbe pred vs real
+
+```{r}
+df_calib_xgb <- data_lift %>%
+  dplyr::mutate(bucket = ntile(pred_xgboost, 10)) %>%
+  dplyr::group_by(bucket) %>%
+  dplyr::summarise(real = mean(Nb_Sinistres_Reel), pred = mean(pred_xgboost), model = "XGBoost")
+
+df_calib_zinb <- data_lift %>%
+  dplyr::mutate(bucket = ntile(pred_zinb, 10)) %>%
+  dplyr::group_by(bucket) %>%
+  dplyr::summarise(real = mean(Nb_Sinistres_Reel), pred = mean(pred_zinb), model = "ZINB")
+
+df_calib <- rbind(df_calib_xgb, df_calib_zinb)
+
+ggplot(df_calib, aes(x = pred, y = real, color = model)) +
+  geom_abline(intercept = 0, slope = 1, linetype = "dashed", color = "grey50") +
+  geom_line(size = 1) +
+  geom_point(size = 2) +
+  scale_color_manual(values = c("XGBoost" = "#E67E22", "ZINB" = "#3498DB")) +
+  theme_minimal() +
+  labs(
+    title = "Courbe de Calibration : Prédiction vs Réel",
+    subtitle = "Moyennes par déciles de prédiction (Test Set)",
+    x = "Fréquence Prédite (Moyenne)",
+    y = "Fréquence Réelle (Moyenne)",
+    color = "Modèle"
+  ) +
+  theme(legend.position = "bottom")
+```
+
+## Sévérité
+
+```{r}
+
+data_sev <- data %>%
+  mutate(Montant_Sinistre  = if_else(is.na(Montant_Sinistre ), 0, Montant_Sinistre )) %>%
+  filter(Montant_Sinistre  > 0) %>%
+  dplyr::select(-Nb_Sinistres)
+
+seuil_99 <- quantile(data_sev$Montant_Sinistre, probs = 0.99, na.rm = TRUE)
+
+data_sev <- data_sev %>%
+  mutate(Montant_Sinistre = if_else(Montant_Sinistre > seuil_99, seuil_99, Montant_Sinistre))
+
+summary(data_sev)
+
+
+
+```
+
+### Analyse var
+
+
+```{r}
+vars_num <- c("Durée_Couverture", "Puissance_Veh", "Age_Veh", 
+              "Age_Conducteur", "Bonus_Malus", "Densité_Pop")
+
+
+df_plot <- data_sev %>%
+  dplyr::select(Montant_Sinistre, all_of(vars_num)) %>%
+  pivot_longer(cols = -Montant_Sinistre, 
+               names_to = "variable", 
+               values_to = "valeur")
+
+
+ggplot(df_plot, aes(x = valeur, y = Montant_Sinistre)) +
+
+  geom_smooth(method = "gam", color = "firebrick", fill = "pink", size = 1.2) +
+  
+  facet_wrap(~variable, scales = "free_x", nrow = 2) +
+  theme_minimal() +
+  labs(
+    title = "Relation Tendance (Moyenne) entre le Montant du Sinistre et les Variables",
+    subtitle = "Courbes de tendance LOESS sans points individuels",
+    x = "Valeur de la variable",
+    y = "Montant du Sinistre (Écrêté)"
+  ) +
+  theme(strip.text = element_text(face = "bold"))
+```
+```{r}
+data_sev <- data_sev %>%
+  mutate(Age_Cond_Classe = cut(Age_Conducteur, 
+                               breaks = c(17, 25, 35, 50, 65, 75, Inf),
+                               labels = c("18-25", "26-35", "36-50", "51-65", "66-75", "76+")))
+
+
+data_sev %>%
+  group_by(Age_Cond_Classe) %>%
+  summarise(Moyenne_Sinistre = mean(Montant_Sinistre), n = n())
+```
+
+```{r}
+vars_quali <- c("Marque_Veh", "Carburant", "Zone", "Région","Age_Cond_Classe" )
+
+df_plot_quali <- data_sev %>%
+  dplyr::select(Montant_Sinistre, all_of(vars_quali)) %>%
+  mutate(across(all_of(vars_quali), as.factor)) %>% 
+  pivot_longer(cols = -Montant_Sinistre, 
+               names_to = "Variable", 
+               values_to = "Categorie")
+
+ggplot(df_plot_quali, aes(x = Categorie, y = Montant_Sinistre, fill = Categorie)) +
+  geom_boxplot(color = "gray30", outlier.shape = NA) +
+  coord_cartesian(ylim = c(0, 3000)) + 
+  facet_wrap(~Variable, scales = "free_x", ncol = 2) +
+  theme_minimal() +
+  labs(
+    title = "Sévérité par Variable Qualitative",
+    x = "Catégorie",
+    y = "Montant du Sinistre (€)"
+  ) +
+  theme(
+    legend.position = "none",
+    strip.text = element_text(face = "bold"),
+    axis.text.x = element_text(angle = 45, hjust = 1, size = 8),
+    panel.grid.minor = element_blank()
+  )
+```
+### modèle
+
+```{r}
+
+modele_gamma <- glm(Montant_Sinistre ~ Age_Cond_Classe + Bonus_Malus + Zone + Age_Veh + Puissance_Veh + Carburant + Densité_Pop,
+                    data = data_sev, 
+                    family = Gamma(link = "log"))
+
+modele_lognormal <- lm(log(Montant_Sinistre) ~ Age_Cond_Classe + Bonus_Malus + Zone + Age_Veh + Puissance_Veh + Carburant + Densité_Pop,
+                       data = data_sev)
+
+aic_gamma <- AIC(modele_gamma)
+
+aic_logn  <- AIC(modele_lognormal)
+
+extra_line_sev <- c("AIC", 
+                    round(aic_gamma, 1), 
+                    round(aic_logn, 1))
+
+stargazer(modele_gamma, modele_lognormal, 
+          type = "text",
+          column.labels = c("Gamma", "Log-Normal"),
+          add.lines = list(extra_line_sev),
+          keep.stat = c("n", "ll"))
+
+```
+
+
+### Résultats
+
+```{r}
+
+
+res_test_sev_xgb <- read.csv("data/res_test_sev_xgb")
+
+data_lift_sev <- res_test_sev_xgb %>%
+  inner_join(data_sev, by = "IDpol", relationship = "many-to-many")
+
+data_lift_sev$pred_lm <- exp(predict(modele_lognormal, newdata = data_lift_sev))
+data_lift_sev$pred_gamma <- predict(modele_gamma, newdata = data_lift_sev, type = "response")
+
+actuals <- data_lift_sev$Montant_Sinistre_Reel
+preds_lm <- data_lift_sev$pred_lm
+preds_gamma <- data_lift_sev$pred_gamma
+
+calc_metrics <- function(y_true, y_pred, label) {
+  mse  <- mean((y_true - y_pred)^2, na.rm = TRUE)
+  rmse <- sqrt(mse)
+  r2   <- 1 - (sum((y_true - y_pred)^2, na.rm = TRUE) / sum((y_true - mean(y_true, na.rm = TRUE))^2, na.rm = TRUE))
+  
+  df_gini <- data.frame(y_true = y_true, y_pred = y_pred)
+  df_gini <- df_gini[order(-df_gini$y_pred), ]
+  cum_true <- cumsum(df_gini$y_true) / sum(df_gini$y_true)
+  gini_val <- (sum(cum_true) / nrow(df_gini) - 0.5) / 0.5
+  
+  cat("\n--- RÉSULTATS", label, "---")
+  cat("\nMSE  :", format(round(mse, 2), big.mark=" "))
+  cat("\nRMSE :", round(rmse, 2))
+  cat("\nR2   :", round(r2, 6))
+  cat("\nGINI :", round(gini_val, 6), "\n")
+}
+
+calc_metrics(actuals, preds_lm, "LOG-NORMAL")
+calc_metrics(actuals, preds_gamma, "GAMMA")
+
+```
+
+
+### Graphe
+
+
+
+```{r}
+df_plot_sev <- data_lift_sev %>%
+  mutate(ratio = pred_xgboost / pred_gamma) %>%
+  arrange(ratio) %>%
+  mutate(bucket = ntile(ratio, 10)) %>%
+  group_by(bucket) %>%
+  summarise(
+    Reel = mean(Montant_Sinistre_Reel),
+    XGBoost = mean(pred_xgboost),
+    Gamma = mean(pred_gamma)
+  )
+
+ggplot(df_plot_sev, aes(x = bucket)) +
+  geom_line(aes(y = Reel, color = "Réel (Observé)"), size = 1.2, linetype = "dashed") +
+  geom_point(aes(y = Reel, color = "Réel (Observé)"), size = 2) +
+  geom_line(aes(y = XGBoost, color = "XGBoost"), size = 1) +
+  geom_line(aes(y = Gamma, color = "Gamma (GLM)"), size = 1) +
+  scale_color_manual(values = c(
+    "Réel (Observé)" = "black", 
+    "XGBoost" = "#E67E22", 
+    "Gamma (GLM)" = "#3498DB"
+  )) +
+  scale_x_continuous(breaks = 1:10) +
+  theme_minimal() +
+  labs(
+    title = "Graphique de Double Lift - Sévérité",
+    subtitle = "Trié par ratio XGBoost / Gamma",
+    x = "Déciles du ratio (XGBoost / Gamma)",
+    y = "Montant moyen",
+    color = "Modèles"
+  ) +
+  theme(legend.position = "bottom")
+
+df_lorenz_xgb <- data_lift_sev %>%
+  arrange(desc(pred_xgboost)) %>%
+  mutate(pop = row_number() / n(), claims = cumsum(Montant_Sinistre_Reel) / sum(Montant_Sinistre_Reel), model = "XGBoost")
+
+df_lorenz_gamma <- data_lift_sev %>%
+  arrange(desc(pred_gamma)) %>%
+  mutate(pop = row_number() / n(), claims = cumsum(Montant_Sinistre_Reel) / sum(Montant_Sinistre_Reel), model = "Gamma")
+
+df_lorenz <- bind_rows(df_lorenz_xgb, df_lorenz_gamma)
+
+ggplot(df_lorenz, aes(x = pop, y = claims, color = model)) +
+  geom_line(size = 1) +
+  geom_abline(intercept = 0, slope = 1, linetype = "dashed", color = "grey50") +
+  scale_color_manual(values = c("XGBoost" = "#E67E22", "Gamma" = "#3498DB")) +
+  theme_minimal() +
+  labs(
+    title = "Courbe de Lorenz - Sévérité",
+    x = "% cumulé de la population",
+    y = "% cumulé des montants réels",
+    color = "Modèle"
+  ) +
+  theme(legend.position = "bottom")
+
+df_calib_xgb <- data_lift_sev %>%
+  mutate(bucket = ntile(pred_xgboost, 10)) %>%
+  group_by(bucket) %>%
+  summarise(real = mean(Montant_Sinistre_Reel), pred = mean(pred_xgboost), model = "XGBoost")
+
+df_calib_gamma <- data_lift_sev %>%
+  mutate(bucket = ntile(pred_gamma, 10)) %>%
+  group_by(bucket) %>%
+  summarise(real = mean(Montant_Sinistre_Reel), pred = mean(pred_gamma), model = "Gamma")
+
+df_calib <- bind_rows(df_calib_xgb, df_calib_gamma)
+
+ggplot(df_calib, aes(x = pred, y = real, color = model)) +
+  geom_abline(intercept = 0, slope = 1, linetype = "dashed", color = "grey50") +
+  geom_line(size = 1) +
+  geom_point(size = 2) +
+  scale_color_manual(values = c("XGBoost" = "#E67E22", "Gamma" = "#3498DB")) +
+  theme_minimal() +
+  labs(
+    title = "Courbe de Calibration : Prédiction vs Réel",
+    x = "Montant Prédit (Moyenne)",
+    y = "Montant Réel (Moyenne)",
+    color = "Modèle"
+  ) +
+  theme(legend.position = "bottom")
+```
+
+# Prime brute
+
+```{r}
+
+data_p <- data %>%
+  mutate(Montant_Sinistre  = if_else(is.na(Montant_Sinistre ), 0, Montant_Sinistre )) %>%
+  filter(Montant_Sinistre  > 0)
+
+
+
+data_p <- data_p %>%
+  mutate(Montant_Sinistre = if_else(Montant_Sinistre > 16451   , 16451   , Montant_Sinistre))
+
+data_prime <- res_test_sev_xgb %>%
+  inner_join(data_p, by = "IDpol", relationship = "many-to-many")
+
+data_prime$pred_freq_zinb <- predict(modele_zinb, newdata = data_prime, type = "response")
+data_prime$pred_sev_gamma <- predict(modele_gamma, newdata = data_prime, type = "response")
+
+data_prime$prime_pure_glm <- data_prime$pred_freq_zinb * data_prime$pred_sev_gamma
+data_prime$prime_reel <- data_prime$Montant_Sinistre
+
+df_lift_final <- data_prime %>%
+  mutate(bucket = ntile(prime_pure_glm, 10)) %>%
+  group_by(bucket) %>%
+  summarise(
+    Moyenne_Reel = mean(prime_reel, na.rm = TRUE),
+    Moyenne_Pred_GLM = mean(prime_pure_glm, na.rm = TRUE)
+  )
+
+ggplot(df_lift_final, aes(x = bucket)) +
+  geom_line(aes(y = Moyenne_Reel, color = "Prime Réelle (Observée)"), size = 1.2, linetype = "dashed") +
+  geom_point(aes(y = Moyenne_Reel, color = "Prime Réelle (Observée)"), size = 3) +
+  geom_line(aes(y = Moyenne_Pred_GLM, color = "Tarif GLM (ZINB x Gamma)"), size = 1.2) +
+  geom_point(aes(y = Moyenne_Pred_GLM, color = "Tarif GLM (ZINB x Gamma)"), size = 3) +
+  scale_color_manual(values = c(
+    "Prime Réelle (Observée)" = "black", 
+    "Tarif GLM (ZINB x Gamma)" = "#3498DB"
+  )) +
+  scale_x_continuous(breaks = 1:10) +
+  theme_minimal() +
+  labs(
+    title = "Validation du Tarif Final : Prime Pure GLM",
+    subtitle = "Modèle ZINB x Gamma sur Test Set",
+    x = "Déciles de Prime Prédite",
+    y = "Montant Moyen (€)",
+    color = ""
+  ) +
+  theme(legend.position = "bottom")
+```
+
